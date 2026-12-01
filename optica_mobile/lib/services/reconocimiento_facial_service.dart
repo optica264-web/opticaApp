@@ -4,6 +4,8 @@ import 'dart:ui' show Color;
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:image/image.dart' as img;
 
+/// Ángulo máximo (grados) de inclinación de cabeza aceptado para analizar.
+const double kAnguloMax = 8;
 
 enum FormaRostro { ovalado, redondo, cuadrado, corazon, alargado, diamante }
 
@@ -18,12 +20,18 @@ extension FormaRostroInfo on FormaRostro {
       }[this]!;
 
   String get descripcion => const {
-        FormaRostro.ovalado: 'Proporciones equilibradas, casi cualquier montura te favorece.',
-        FormaRostro.redondo: 'Ancho y largo similares. Conviene dar estructura y ángulos.',
-        FormaRostro.cuadrado: 'Mandíbula marcada. Conviene suavizar con formas curvas.',
-        FormaRostro.corazon: 'Frente amplia y mentón estrecho. Conviene equilibrar la parte inferior.',
-        FormaRostro.alargado: 'Rostro más largo que ancho. Conviene acortar visualmente.',
-        FormaRostro.diamante: 'Pómulos prominentes, frente y mandíbula más estrechas.',
+        FormaRostro.ovalado:
+            'Proporciones equilibradas, casi cualquier montura te favorece.',
+        FormaRostro.redondo:
+            'Ancho y largo similares. Conviene dar estructura y ángulos.',
+        FormaRostro.cuadrado:
+            'Mandíbula marcada. Conviene suavizar con formas curvas.',
+        FormaRostro.corazon:
+            'Frente amplia y mentón estrecho. Conviene equilibrar la parte inferior.',
+        FormaRostro.alargado:
+            'Rostro más largo que ancho. Conviene acortar visualmente.',
+        FormaRostro.diamante:
+            'Pómulos prominentes, frente y mandíbula más estrechas.',
       }[this]!;
 }
 
@@ -59,9 +67,9 @@ class ResultadoRostro {
 class ResultadoPiel {
   final Subtono subtono;
   final Claridad claridad;
-  final Color color; // color promedio de la piel (para mostrar muestra)
-  final double luminosidad; // L de Lab (0-100)
-  final double tono; // ángulo de hue en grados (para calibrar)
+  final Color color;
+  final double luminosidad;
+  final double tono;
   ResultadoPiel(
       this.subtono, this.claridad, this.color, this.luminosidad, this.tono);
 }
@@ -69,7 +77,15 @@ class ResultadoPiel {
 class ResultadoFacial {
   final ResultadoRostro rostro;
   final ResultadoPiel piel;
-  ResultadoFacial(this.rostro, this.piel);
+
+  /// Cuánto tardó el análisis completo (ms). Para mostrar en la demo.
+  final int tiempoMs;
+
+  /// Total de puntos de contorno que detectó el modelo. Para la demo.
+  final int puntosContorno;
+
+  ResultadoFacial(this.rostro, this.piel,
+      {this.tiempoMs = 0, this.puntosContorno = 0});
 }
 
 class RostroException implements Exception {
@@ -82,7 +98,6 @@ class RostroException implements Exception {
 // ───────────────────────── Servicio ─────────────────────────
 
 class ReconocimientoFacialService {
-  // Umbrales de subtono (ángulo de hue en Lab). AJUSTAR con pruebas reales.
   static const double _hueFrioMax = 50;
   static const double _hueCalidoMin = 58;
 
@@ -95,37 +110,50 @@ class ReconocimientoFacialService {
   );
 
   Future<ResultadoFacial> analizar(String rutaOriginal) async {
-    // 1) Normaliza orientación (EXIF) y tamaño, así ML Kit y los píxeles
-    //    comparten el mismo sistema de coordenadas.
-    final bytes = await File(rutaOriginal).readAsBytes();
-    var imagen = img.decodeImage(bytes);
-    if (imagen == null) throw RostroException('No se pudo leer la foto.');
-    imagen = img.bakeOrientation(imagen);
-    if (imagen.width > 1024) imagen = img.copyResize(imagen, width: 1024);
+    final reloj = Stopwatch()..start();
     final rutaNorm = '$rutaOriginal.norm.jpg';
-    await File(rutaNorm).writeAsBytes(img.encodeJpg(imagen, quality: 92));
+    try {
+      final bytes = await File(rutaOriginal).readAsBytes();
+      var imagen = img.decodeImage(bytes);
+      if (imagen == null) throw RostroException('No se pudo leer la foto.');
+      imagen = img.bakeOrientation(imagen);
+      if (imagen.width > 1024) imagen = img.copyResize(imagen, width: 1024);
+      await File(rutaNorm).writeAsBytes(img.encodeJpg(imagen, quality: 92));
 
-    // 2) Detecta el rostro
-    final caras =
-        await _detector.processImage(InputImage.fromFilePath(rutaNorm));
-    if (caras.isEmpty) throw RostroException('No se detectó ningún rostro.');
-    if (caras.length > 1) {
-      throw RostroException('Se detectó más de un rostro. Que aparezca solo uno.');
+      final caras =
+          await _detector.processImage(InputImage.fromFilePath(rutaNorm));
+      if (caras.isEmpty) throw RostroException('No se detectó ningún rostro.');
+      if (caras.length > 1) {
+        throw RostroException(
+            'Se detectó más de un rostro. Que aparezca solo uno.');
+      }
+      final cara = caras.first;
+
+      final ang = [
+        cara.headEulerAngleX ?? 0,
+        cara.headEulerAngleY ?? 0,
+        cara.headEulerAngleZ ?? 0,
+      ];
+      if (ang.any((a) => a.abs() > kAnguloMax)) {
+        throw RostroException(
+            'Mira de frente a la cámara, sin inclinar la cabeza.');
+      }
+
+      final rostro = _analizarForma(cara);
+      final piel = _analizarPiel(imagen, cara);
+      final puntos = cara.contours.values
+          .fold<int>(0, (s, c) => s + (c?.points.length ?? 0));
+
+      reloj.stop();
+      return ResultadoFacial(rostro, piel,
+          tiempoMs: reloj.elapsedMilliseconds, puntosContorno: puntos);
+    } finally {
+      // Limpia el archivo temporal normalizado.
+      try {
+        final f = File(rutaNorm);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
     }
-    final cara = caras.first;
-
-    final ang = [
-      cara.headEulerAngleX ?? 0,
-      cara.headEulerAngleY ?? 0,
-      cara.headEulerAngleZ ?? 0,
-    ];
-    if (ang.any((a) => a.abs() > 8)) {
-      throw RostroException('Mira de frente a la cámara, sin inclinar la cabeza.');
-    }
-
-    final rostro = _analizarForma(cara);
-    final piel = _analizarPiel(imagen, cara);
-    return ResultadoFacial(rostro, piel);
   }
 
   // ───────── Forma del rostro ─────────
@@ -192,10 +220,10 @@ class ReconocimientoFacialService {
     if (izq != null) centros.add(izq);
     if (der != null) centros.add(der);
     if (centros.isEmpty) {
-      centros.add(Point<int>(
-          (bb.left + bb.width * 0.28).round(), (bb.top + bb.height * 0.6).round()));
-      centros.add(Point<int>(
-          (bb.left + bb.width * 0.72).round(), (bb.top + bb.height * 0.6).round()));
+      centros.add(Point<int>((bb.left + bb.width * 0.28).round(),
+          (bb.top + bb.height * 0.6).round()));
+      centros.add(Point<int>((bb.left + bb.width * 0.72).round(),
+          (bb.top + bb.height * 0.6).round()));
     }
 
     final radio = max(3, (bb.width * 0.05).round());
@@ -216,7 +244,8 @@ class ReconocimientoFacialService {
       }
     }
     if (rs.length < 20) {
-      throw RostroException('No se pudo leer el color de la piel. Mejora la luz.');
+      throw RostroException(
+          'No se pudo leer el color de la piel. Mejora la luz.');
     }
 
     int mediana(List<int> v) {
@@ -242,7 +271,9 @@ class ReconocimientoFacialService {
   List<double> _rgbToLab(int r, int g, int b) {
     double lin(int c) {
       final v = c / 255;
-      return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4).toDouble();
+      return v <= 0.04045
+          ? v / 12.92
+          : pow((v + 0.055) / 1.055, 2.4).toDouble();
     }
 
     final R = lin(r), G = lin(g), B = lin(b);

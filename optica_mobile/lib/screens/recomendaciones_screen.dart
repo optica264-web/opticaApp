@@ -1,36 +1,10 @@
 import 'package:flutter/material.dart';
-import '../services/catalogo_service.dart' show CatalogoService, formaDeModelo;
+import '../services/catalogo_service.dart' show CatalogoService;
 import '../services/reconocimiento_facial_service.dart';
 import '../services/recomendar_service.dart';
 import '../theme/app_colors.dart';
+import '../widgets/gustos_sheet.dart';
 import '../widgets/visor_imagenes.dart';
-
-const List<String> _calidos = [
-  'marron', 'carey', 'dorad', 'naranja', 'verde', 'oliva', 'beige', 'crema',
-  'cafe', 'mostaza', 'habano', 'tortuga', 'tierra', 'amarill', 'coral',
-  'durazno', 'cobre', 'bronce', 'rojo',
-];
-const List<String> _frios = [
-  'plat', 'gris', 'plom', 'azul', 'celeste', 'rosa', 'violeta', 'morad',
-  'lila', 'burdeos', 'vino', 'guinda', 'fucsia', 'turquesa', 'lavanda',
-];
-
-const Map<String, List<String>> _palabrasColor = {
-  'Marrón y carey': ['marron', 'carey', 'cafe', 'habano', 'tortuga'],
-  'Dorado': ['dorad'],
-  'Verde oliva': ['verde', 'oliva'],
-  'Naranja y mostaza': ['naranja', 'amarill', 'mostaza'],
-  'Beige y crema': ['beige', 'crema'],
-  'Rojo': ['rojo'],
-  'Plateado y gris': ['plat', 'gris', 'plom'],
-  'Azul y celeste': ['azul', 'celeste'],
-  'Rosa y fucsia': ['rosa', 'fucsia'],
-  'Violeta y lila': ['violeta', 'morad', 'lila', 'lavanda'],
-  'Burdeos y vino': ['burdeos', 'vino', 'guinda'],
-  'Tonos cálidos': _calidos,
-  'Tonos fríos': _frios,
-  'Negro': ['negro'],
-};
 
 const Map<String, String> _tendencia = {
   'agatado': 'dama',
@@ -39,14 +13,15 @@ const Map<String, String> _tendencia = {
 class RecomendacionesScreen extends StatefulWidget {
   final ResultadoFacial resultado;
   final int? idSucursal;
-
   final String? generoInicial;
+  final Gustos gustos;
 
   const RecomendacionesScreen({
     super.key,
     required this.resultado,
     this.idSucursal,
     this.generoInicial,
+    this.gustos = const Gustos(),
   });
 
   @override
@@ -55,16 +30,34 @@ class RecomendacionesScreen extends StatefulWidget {
 
 class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
   late Future<List<MonturaRecomendada>> _futuro;
-  String? _genero; 
-  String? _forma; 
+  String? _genero;
+  String? _forma;
   String? _color;
+  late Gustos _gustos;
+  bool _verTodoPresupuesto = false;
+  String _orden = 'compat'; // 'compat' | 'precio'
 
   @override
   void initState() {
     super.initState();
     _genero = widget.generoInicial;
-    _futuro = RecomendadorService()
-        .recomendar(widget.resultado, idSucursal: widget.idSucursal);
+    _gustos = widget.gustos;
+    _cargar();
+  }
+
+  void _cargar() {
+    _futuro = RecomendadorService().recomendar(widget.resultado,
+        idSucursal: widget.idSucursal, gustos: _gustos);
+  }
+
+  Future<void> _editarGustos() async {
+    final nuevos = await mostrarGustos(context, _gustos);
+    if (nuevos == null || !mounted) return;
+    setState(() {
+      _gustos = nuevos;
+      _verTodoPresupuesto = false;
+      _cargar();
+    });
   }
 
   static List<String> _coloresDe(Subtono s) => switch (s) {
@@ -88,10 +81,12 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
           'Con piel oscura destacan los colores intensos o con contraste.',
       };
 
+  // ───────────────────────────── Filtros ─────────────────────────────
+
   bool _generoOk(MonturaRecomendada m) {
     if (_genero == null) return true;
     if (m.genero.isNotEmpty) return m.genero == _genero;
-    final t = _tendencia[formaDeModelo(normalizar(m.modelo))];
+    final t = _tendencia[m.forma];
     return t == null || t == _genero;
   }
 
@@ -100,21 +95,21 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
     if (_genero == null) return p;
     if (m.genero == _genero) {
       p += 1.5;
-    } else if (m.genero.isEmpty &&
-        _tendencia[formaDeModelo(normalizar(m.modelo))] == _genero) {
+    } else if (m.genero.isEmpty && _tendencia[m.forma] == _genero) {
       p += 1;
     }
     return p;
   }
 
-  bool _formaOk(MonturaRecomendada m, String? f) =>
-      f == null || formaDeModelo(normalizar(m.modelo)) == f;
+  bool _formaOk(MonturaRecomendada m, String? f) => f == null || m.forma == f;
 
   bool _colorOk(MonturaRecomendada m, String? c) {
     if (c == null) return true;
     final t = normalizar(m.color);
-    return (_palabrasColor[c] ?? const <String>[]).any(t.contains);
+    return (kGruposColor[c] ?? const <String>[]).any(t.contains);
   }
+
+  // ───────────────────────────── Build ─────────────────────────────
 
   @override
   Widget build(BuildContext context) {
@@ -129,7 +124,17 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
         future: _futuro,
         builder: (context, snap) {
           if (snap.connectionState != ConnectionState.done) {
-            return const Center(child: CircularProgressIndicator());
+            return const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 14),
+                  Text('Buscando las monturas que mejor te quedan…',
+                      style: TextStyle(color: AppColors.textMuted)),
+                ],
+              ),
+            );
           }
           if (snap.hasError) {
             return Center(
@@ -143,12 +148,17 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
           }
 
           final todas = snap.data ?? [];
-          final porGenero = todas.where(_generoOk).toList();
-          final recomendadas =
-              porGenero.where((m) => m.formaCoincide || m.colorCoincide).toList();
+          final deGenero = todas.where(_generoOk).toList();
+          final ocultas = deGenero.where((m) => m.fueraPresupuesto).length;
+          final porGenero = _verTodoPresupuesto
+              ? deGenero
+              : deGenero.where((m) => !m.fueraPresupuesto).toList();
+          final recomendadas = porGenero
+              .where((m) =>
+                  m.formaCoincide || m.colorCoincide || m.gustoCoincide)
+              .toList();
           final hayCoincidencias = recomendadas.isNotEmpty;
 
-          
           final activo = _forma != null || _color != null;
           final base = activo
               ? porGenero
@@ -156,7 +166,9 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
           final lista = base
               .where((m) => _formaOk(m, _forma) && _colorOk(m, _color))
               .toList()
-            ..sort((a, b) => _puntajeAjustado(b).compareTo(_puntajeAjustado(a)));
+            ..sort((a, b) => _orden == 'precio'
+                ? a.precio.compareTo(b.precio)
+                : _puntajeAjustado(b).compareTo(_puntajeAjustado(a)));
 
           return ListView.builder(
             padding: const EdgeInsets.all(16),
@@ -166,12 +178,20 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
               if (i == 1) {
                 return _filtroGenero(
                     hayCoincidencias: hayCoincidencias,
-                    vacia: lista.isEmpty,
-                    activo: activo);
+                    cantidad: lista.length,
+                    activo: activo,
+                    ocultas: ocultas);
               }
+              final idx = i - 2;
+              final m = lista[idx];
+              // Podio: solo cuando hay coincidencias reales.
+              final rank =
+                  (idx < 3 && m.puntaje > 0 && _orden == 'compat')
+                      ? idx + 1
+                      : null;
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: _tarjeta(lista[i - 2]),
+                child: _tarjeta(m, rank),
               );
             },
           );
@@ -179,6 +199,8 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
       ),
     );
   }
+
+  // ───────────────────────────── Perfil + filtros ─────────────────────────────
 
   Widget _resumen(ResultadoFacial r, List<MonturaRecomendada> porGenero) {
     final formas = (kFormasPorRostro[r.rostro.forma] ?? <String>{}).map((k) {
@@ -208,32 +230,29 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _subtitulo('TU PERFIL ANALIZADO POR IA'),
+          const SizedBox(height: 10),
           Row(
             children: [
               Container(
-                width: 36,
-                height: 36,
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
                   color: r.piel.color,
                   shape: BoxShape.circle,
                   border: Border.all(color: AppColors.border, width: 1.5),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Rostro ${r.rostro.forma.nombre.toLowerCase()} · '
-                  'piel ${r.piel.claridad.nombre.toLowerCase()} · '
-                  'subtono ${r.piel.subtono.nombre.toLowerCase()}',
-                  style: const TextStyle(
-                      color: AppColors.textDark,
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold),
-                ),
-              ),
+              const SizedBox(width: 12),
+              Expanded(child: _dato('ROSTRO', r.rostro.forma.nombre)),
+              Expanded(child: _dato('PIEL', r.piel.claridad.nombre)),
+              Expanded(child: _dato('SUBTONO', r.piel.subtono.nombre)),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 6),
+          Text(_consejo(r.piel.claridad),
+              style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+          const Divider(height: 24),
           _subtitulo('ESTILOS QUE TE FAVORECEN'),
           const SizedBox(height: 6),
           Wrap(
@@ -280,12 +299,29 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
           const Text('Toca un estilo o un color para ver esas monturas.',
               style: TextStyle(color: AppColors.primary, fontSize: 12)),
           const SizedBox(height: 4),
-          Text(_consejo(r.piel.claridad),
-              style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+          _panelIA(r),
         ],
       ),
     );
   }
+
+  Widget _dato(String etiqueta, String valor) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(etiqueta,
+              style: const TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 10,
+                  letterSpacing: 1,
+                  fontWeight: FontWeight.bold)),
+          const SizedBox(height: 2),
+          Text(valor,
+              style: const TextStyle(
+                  color: AppColors.textDark,
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold)),
+        ],
+      );
 
   Widget _subtitulo(String t) => Text(t,
       style: const TextStyle(
@@ -294,16 +330,159 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
           fontWeight: FontWeight.bold,
           letterSpacing: 1.5));
 
+  // ───────────────────────────── Panel "Cómo funciona la IA" ─────────────────
+
+  Widget _panelIA(ResultadoFacial r) {
+    return Theme(
+      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.psychology_alt_outlined,
+            color: AppColors.primary),
+        title: _subtitulo('¿CÓMO LLEGAMOS A ESTE RESULTADO?'),
+        children: [
+          _paso(
+            '1',
+            'Detección facial (Inteligencia Artificial)',
+            'Google ML Kit, un modelo de aprendizaje automático que corre '
+                'en tu dispositivo, detecta tu rostro y ubica '
+                '${r.puntosContorno} puntos de contorno, además de ojos, '
+                'nariz, boca y mejillas.',
+            esIA: true,
+          ),
+          _paso(
+            '2',
+            'Forma del rostro',
+            'Con el contorno se miden tres proporciones: largo/ancho '
+                '${r.rostro.largoSobreAncho.toStringAsFixed(2)}, '
+                'frente/pómulos '
+                '${r.rostro.frenteSobrePomulo.toStringAsFixed(2)} y '
+                'mandíbula/pómulos '
+                '${r.rostro.mandibulaSobrePomulo.toStringAsFixed(2)} → '
+                '${r.rostro.forma.nombre}.',
+          ),
+          _paso(
+            '3',
+            'Color de piel',
+            'Se toma el color de tus mejillas (mediana de píxeles, sin '
+                'sombras ni brillos) y se convierte al espacio CIELAB: '
+                'luminosidad L* ${r.piel.luminosidad.toStringAsFixed(0)} → '
+                'piel ${r.piel.claridad.nombre.toLowerCase()}; tono '
+                '${r.piel.tono.toStringAsFixed(0)}° → subtono '
+                '${r.piel.subtono.nombre.toLowerCase()}.',
+          ),
+          _paso(
+            '4',
+            'Motor de recomendación',
+            'Cada montura del inventario de tu sucursal recibe puntos: '
+                'forma ideal (+$kPtsForma), color que favorece (+$kPtsColor) '
+                'o negro neutro (+$kPtsNegro).'
+                '${_gustos.vacio ? '' : ' Además suma por tus gustos: color +$kPtsGustoColor, forma +$kPtsGustoForma.'}'
+                ' Ese puntaje se convierte en el porcentaje de compatibilidad.',
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Paso 1: aprendizaje automático (ML Kit). Pasos 2 a 4: geometría, '
+            'análisis de color y reglas de negocio calculadas a partir de '
+            'esa detección. Análisis completado en ${r.tiempoMs} ms.',
+            style: TextStyle(color: AppColors.textMuted, fontSize: 11),
+          ),
+          const SizedBox(height: 6),
+        ],
+      ),
+    );
+  }
+
+  Widget _paso(String n, String titulo, String detalle, {bool esIA = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            radius: 11,
+            backgroundColor: esIA ? AppColors.primary : AppColors.textMuted,
+            child: Text(n,
+                style: const TextStyle(color: Colors.white, fontSize: 11)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Flexible(
+                    child: Text(titulo,
+                        style: const TextStyle(
+                            color: AppColors.textDark,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold)),
+                  ),
+                  if (esIA) ...[const SizedBox(width: 6), _etiqueta('IA')],
+                ]),
+                const SizedBox(height: 2),
+                Text(detalle,
+                    style: const TextStyle(
+                        color: AppColors.textMuted, fontSize: 12)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ───────────────────────────── Género + estado ─────────────────────────────
+
   Widget _filtroGenero({
     required bool hayCoincidencias,
-    required bool vacia,
+    required int cantidad,
     required bool activo,
+    required int ocultas,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Gustos
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.primary.withOpacity(0.07),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.favorite_border, color: AppColors.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _subtitulo('TUS GUSTOS'),
+                      const SizedBox(height: 2),
+                      Text(
+                        _gustos.vacio
+                            ? 'Cuéntanos qué te gusta para afinar las '
+                                'recomendaciones.'
+                            : _gustos.resumen,
+                        style: const TextStyle(
+                            color: AppColors.textDark, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: _editarGustos,
+                  child: Text(_gustos.vacio ? 'Elegir' : 'Editar'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
           Row(
             children: [
               _chipGenero('Todos', null),
@@ -311,27 +490,76 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
               _chipGenero('Dama', 'dama'),
               const SizedBox(width: 8),
               _chipGenero('Varón', 'varon'),
+              const Spacer(),
+              PopupMenuButton<String>(
+                tooltip: 'Ordenar',
+                initialValue: _orden,
+                onSelected: (v) => setState(() => _orden = v),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'compat', child: Text('Mejor para ti')),
+                  PopupMenuItem(value: 'precio', child: Text('Menor precio')),
+                ],
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.sort, size: 18, color: AppColors.primary),
+                    const SizedBox(width: 4),
+                    Text(_orden == 'compat' ? 'Mejor para ti' : 'Menor precio',
+                        style: const TextStyle(
+                            color: AppColors.primary, fontSize: 12)),
+                  ],
+                ),
+              ),
             ],
           ),
-          if (vacia)
+          if (ocultas > 0 || _verTodoPresupuesto && _gustos.precioMax != null)
             Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(
-                activo
-                    ? 'No hay monturas con esa selección en tu sucursal.'
-                    : 'No hay monturas con stock en tu sucursal.',
-                style: const TextStyle(color: AppColors.textMuted),
-              ),
-            )
-          else if (!hayCoincidencias && !activo)
-            const Padding(
-              padding: EdgeInsets.only(top: 10),
-              child: Text(
-                'No hay coincidencias exactas en tu sucursal; '
-                'se muestra lo disponible.',
-                style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _verTodoPresupuesto
+                          ? 'Mostrando también monturas fuera de tu '
+                              'presupuesto.'
+                          : 'Ocultamos $ocultas '
+                              '${ocultas == 1 ? 'montura' : 'monturas'} '
+                              'fuera de tu presupuesto.',
+                      style: const TextStyle(
+                          color: AppColors.textMuted, fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(
+                        () => _verTodoPresupuesto = !_verTodoPresupuesto),
+                    child: Text(_verTodoPresupuesto ? 'Ocultar' : 'Mostrar',
+                        style: const TextStyle(fontSize: 12)),
+                  ),
+                ],
               ),
             ),
+          const SizedBox(height: 6),
+          if (cantidad == 0)
+            Text(
+              activo
+                  ? 'No hay monturas con esa selección en tu sucursal.'
+                  : 'No hay monturas con stock en tu sucursal.',
+              style: const TextStyle(color: AppColors.textMuted),
+            )
+          else ...[
+            _subtitulo(hayCoincidencias || activo
+                ? '$cantidad MONTURAS PARA TI'
+                : '$cantidad MONTURAS DISPONIBLES'),
+            if (!hayCoincidencias && !activo)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'No hay coincidencias exactas en tu sucursal; '
+                  'se muestra lo disponible.',
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+                ),
+              ),
+          ],
         ],
       ),
     );
@@ -346,7 +574,49 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
     );
   }
 
-  Widget _tarjeta(MonturaRecomendada m) {
+  // ───────────────────────────── Tarjeta ─────────────────────────────
+
+  Widget _barraCompatibilidad(MonturaRecomendada m) {
+    final pct = m.compatibilidad;
+    return Row(
+      children: [
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: pct / 100,
+              minHeight: 7,
+              backgroundColor: AppColors.border.withOpacity(0.6),
+              valueColor: const AlwaysStoppedAnimation(AppColors.primary),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text('$pct%',
+            style: const TextStyle(
+                color: AppColors.primary,
+                fontSize: 12,
+                fontWeight: FontWeight.bold)),
+      ],
+    );
+  }
+
+  Widget _insigniaRanking(int rank) {
+    final texto = rank == 1 ? '★ Mejor opción' : '★ Top $rank';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: rank == 1 ? AppColors.primary : Colors.amber.shade700,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(texto,
+          style: const TextStyle(
+              color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+    );
+  }
+
+  Widget _tarjeta(MonturaRecomendada m, int? rank) {
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: () => _abrirDetalle(m),
@@ -355,7 +625,9 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.border, width: 1.5),
+          border: Border.all(
+              color: rank == 1 ? AppColors.primary : AppColors.border,
+              width: rank == 1 ? 2.5 : 1.5),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -379,6 +651,7 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (rank != null) _insigniaRanking(rank),
                   Text(m.marca.isEmpty ? 'Sin marca' : m.marca,
                       style: const TextStyle(
                           color: AppColors.textDark,
@@ -394,12 +667,17 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
                           color: AppColors.primary,
                           fontSize: 13,
                           fontWeight: FontWeight.bold)),
-                  if (m.formaCoincide || m.colorCoincide) ...[
+                  if (m.puntaje > 0) ...[
+                    const SizedBox(height: 8),
+                    _barraCompatibilidad(m),
+                  ],
+                  if (m.formaCoincide || m.colorCoincide || m.gustoCoincide) ...[
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 6,
                       runSpacing: 4,
                       children: [
+                        if (m.gustoCoincide) _etiqueta('♥ Tu gusto'),
                         if (m.formaCoincide) _etiqueta('Forma ideal'),
                         if (m.colorCoincide) _etiqueta('Color que favorece'),
                       ],
@@ -415,12 +693,12 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
     );
   }
 
+  // ───────────────────────────── Detalle ─────────────────────────────
 
   Future<void> _abrirDetalle(MonturaRecomendada m) async {
     final fotos = await CatalogoService().imagenesDe(m.id);
-    final urls = fotos.isNotEmpty
-        ? fotos
-        : [if (m.imagenUrl != null) m.imagenUrl!];
+    final urls =
+        fotos.isNotEmpty ? fotos : [if (m.imagenUrl != null) m.imagenUrl!];
     if (!mounted) return;
 
     showModalBottomSheet(
@@ -500,17 +778,30 @@ class _RecomendacionesScreenState extends State<RecomendacionesScreen> {
                   style: TextStyle(
                       color: Colors.green.shade700,
                       fontWeight: FontWeight.bold)),
-              if (m.formaCoincide || m.colorCoincide) ...[
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    if (m.formaCoincide) _etiqueta('Forma ideal para ti'),
-                    if (m.colorCoincide) _etiqueta('Color que te favorece'),
-                  ],
+              const SizedBox(height: 16),
+              _subtitulo('COMPATIBILIDAD CON TU ROSTRO'),
+              const SizedBox(height: 6),
+              _barraCompatibilidad(m),
+              const SizedBox(height: 12),
+              _subtitulo('POR QUÉ TE LA RECOMENDAMOS'),
+              const SizedBox(height: 6),
+              for (final t in m.razones)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.check_circle,
+                          size: 16, color: AppColors.primary),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(t,
+                            style: const TextStyle(
+                                color: AppColors.textMuted, fontSize: 13)),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
             ],
           ),
         ),
