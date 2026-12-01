@@ -1,0 +1,13 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Variables de entorno — NUNCA subir esto a git
+.env
+
+# IDE
+.vscode/
+*.iml
